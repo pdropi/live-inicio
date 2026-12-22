@@ -1,203 +1,159 @@
-# 🎬 Live Inicio (yt-dlp + mpv HLS Fast-Seek)
+# 🎬 Live Inicio (yt-dlp + curl + mpv)
 
 Permite assistir vídeos do YouTube de forma mais leve que no navegador, contornando limitações nativas do `mpv`.
 
-[Português](#português) | [English](#english)
+[Português](#-português) | [English](#-english)
 
 ---
 
 ## 🇧🇷 Português
 
-O **live-inicio** é um script em Bash para Linux projetado para abrir transmissões ao vivo (ou vídeos encerrados) no `mpv` a partir de um timestamp específico de forma **quase instantânea**, sem a necessidade de baixar todo o conteúdo anterior.
+O **live-inicio** é um script em Bash para Linux que abre transmissões ao vivo (ou vídeos) no `mpv`, em até 480p. Em lives, começa no ponto escolhido **sem baixar o conteúdo anterior**, o que é útil em computadores antigos, minipcs e no Raspberry Pi.
 
-Esta solução é **muito mais leve do que assistir ao YouTube pelo navegador**, sendo ideal para computadores antigos, minipcs ou dispositivos de baixo custo (como o Raspberry Pi).
+### ❓ O problema
 
-### ❓ Os Problemas e as Limitações que o script resolve
+- O `--start=` do `mpv` não funciona bem em transmissões ao vivo.
+- Com `--live-from-start`, o `yt-dlp` baixa os fragmentos desde o início. Em lives longas, isso gasta banda, tempo e disco.
 
-- **Limitação do mpv:** O parâmetro `--start=` do `mpv` não funciona nativamente em transmissões ao vivo (`is_live`), pois o player tenta reproduzir a partir do ponto atual do evento em tempo real.
-- **Comportamento padrão das ferramentas:** Em transmissões ao vivo, o `yt-dlp` só permite baixar a partir do momento exato em tempo real ou a partir do início absoluto da live. Em transmissões longas (ex: 12 horas de live), ferramentas como o `yt-dlp` com a opção `--live-from-start` baixam sequencialmente todos os fragmentos desde o segundo zero. Se você tentar assistir a partir da 10ª hora, o sistema precisa baixar e descartar milhares de arquivos, gerando alto consumo de banda, lentidão e gargalo de I/O em discos rígidos ou cartões SD.
+### 💡 A solução
 
-### 💡 A Solução
+O script lê os cabeçalhos `x-head-seqnum` e `x-head-time-millis`, calcula o número do fragmento (`sq`) correspondente ao tempo pedido, baixa em paralelo com `curl` e entrega os dados ao `mpv` por FIFOs.
 
-O script contorna esse gargalo calculando matematicamente o número de sequência (`sq`) do fragmento HLS/DASH correspondente ao timestamp desejado através dos cabeçalhos da transmissão (`x-head-seqnum` e `x-head-time-millis`). Ele faz o download paralelo direto via `curl` a partir do fragmento exato e injeta o fluxo no `mpv` através de FIFOs (`named pipes`).
+Se um método falhar, ele tenta o próximo:
 
----
+1. **Fragmentos via curl** (lives, formatos 135 e 140).
+2. **Arquivo já baixado** na pasta do script, com o ID do vídeo no nome.
+3. **mpv + yt-dlp**, com cookies e depois sem.
 
-### 📋 Requisitos e Instalação de Dependências
+Fragmentos incompletos são descartados, URLs expiradas são renovadas e o download para quando a live termina.
 
-Certifique-se de ter as seguintes ferramentas instaladas e disponíveis no seu `$PATH`:
+### 📋 Requisitos
 
-- **Bash**
-- **yt-dlp**
-- **Deno** (Engine JS simples e leve para resolver desafios do YouTube no `yt-dlp`)
-- **mpv**
-- **curl**
-- **awk**, **grep**, **sed**, **tr** (utilitários padrões POSIX)
+- **Bash**, **curl**, **mpv**, **yt-dlp**
+- **Deno** (runtime JavaScript usado pelo `yt-dlp`)
+- **Python 3** (só para o `cria_cookie.py`)
+- Utilitários padrão do Linux (GNU coreutils, `find`, `awk`, `grep`, `sed`)
 
-#### 📦 Instalação simples do Deno:
-A instalação do Deno é simples e leva apenas alguns segundos:
 ```bash
+sudo apt update && sudo apt install mpv curl python3 pipx   # Debian, Ubuntu, Raspberry Pi OS
+pipx install "yt-dlp[default]"
 curl -fsSL https://deno.land/install.sh | sh
 ```
 
-#### 📦 Instalação simples do yt-dlp:
-```bash
-pipx install yt-dlp
-```
+Confira se `yt-dlp` e `deno` estão no `PATH`.
 
-#### 📦 Instalação simples do mpv:
-- **Debian / Ubuntu / Raspberry Pi OS:**
-  ```bash
-  sudo apt update && sudo apt install mpv
-  ```
-- **Fedora:**
-  ```bash
-  sudo dnf install mpv
-  ```
-- **Arch Linux:**
-  ```bash
-  sudo pacman -S mpv
-  ```
-
-*Garanta que as variáveis de ambiente (PATH) das dependências estejam corretas e recarregue ou reinicie o shell (`bash`/`zsh`).*
-
----
-
-### 🚀 Instalação e Uso
-
-1. Clone o repositório ou baixe o script:
-   ```bash
-   git clone https://github.com/pdropi/live-inicio.git
-   cd live-inicio
-   ```
-
-2. Dê permissão de execução ao script:
-   ```bash
-   chmod +x live-inicio.sh
-   ```
-
-3. Execute passando a URL da live e o tempo inicial em segundos (opcional):
-
-   - **Assistir live do ponto atual (ou vídeo comum do início):**
-     ```bash
-     ./live-inicio.sh https://www.youtube.com/watch?v=EXEMPLO
-     ```
-
-   - **Iniciar a live a partir de um ponto exato (ex: 2 horas / 7200 segundos):**
-     ```bash
-     ./live-inicio.sh https://www.youtube.com/watch?v=EXEMPLO 7200
-     ```
-
----
-
-### ⚙️ Configurações Internas (Para CPUs Fracas)
-
-No script, existe a variável `LOTE`:
+### 🚀 Instalação e uso
 
 ```bash
-LOTE=2 # Baixa 2 fragmentos de vídeo e 2 de áudio em paralelo (total: 4 conexões)
+git clone https://github.com/pdropi/live-inicio.git
+cd live-inicio
+chmod +x live-inicio.sh
+
+./live-inicio.sh "https://www.youtube.com/watch?v=EXEMPLO"        # live: perto do ao vivo
+./live-inicio.sh "https://www.youtube.com/watch?v=EXEMPLO" 7200   # a partir de 2 horas
 ```
 
-Em dispositivos com recursos limitados (como Raspberry Pi ou computadores antigos), o valor `2` garante excelente estabilidade. Em computadores mais potentes, você pode aumentar esse número para aceleração de buffer.
+Nos métodos 2 e 3, o tempo é repassado ao `--start` do `mpv` e pode não funcionar em lives.
+
+### 🍪 Cookies (erro "Sign in to confirm you're not a bot")
+
+1. Numa janela anônima, faça login no YouTube e abra `https://www.youtube.com/robots.txt`.
+2. Aperte F12, vá em **Armazenamento** (Firefox) ou **Application** (Chrome) e abra **Cookies**.
+3. Copie as linhas, cole em `header.txt` na pasta do projeto e feche a janela anônima.
+4. Gere o `cookies.txt` e apague o `header.txt`:
+
+```bash
+python3 cria_cookie.py      # ou: python3 cria_cookie.py outro_arquivo.txt
+rm header.txt
+```
+
+O conversor também aceita o cabeçalho `Cookie:` e linhas `"nome": "valor"`. O script usa uma cópia (`.cookies_uso.txt`), porque o `yt-dlp` regrava o arquivo de cookies.
+
+> ⚠️ Os cookies dão acesso à sua conta: **nunca** os publique nem envie ao Git. Prefira uma conta secundária, pois o YouTube pode bloquear contas usadas com o `yt-dlp`.
+
+### ⚙️ Ajustes e limitações
+
+- `LOTE=2` baixa 2 fragmentos de vídeo e 2 de áudio em paralelo. Máquinas mais fortes podem aumentar.
+- `FORMATO` define a qualidade no método 3.
+- No método curl, saltar para além do que já foi carregado pode corromper a reprodução.
+- Mudanças no YouTube podem quebrar o script. Comece atualizando o `yt-dlp` (`pipx upgrade yt-dlp`) e os cookies.
 
 ---
 
 ## 🇬🇧 English
 
-**live-inicio** is a Linux Bash script designed to stream live broadcasts (or VODs) in `mpv` starting from a specific timestamp **almost instantly**, bypassing the need to download previous stream data.
+**live-inicio** is a Linux Bash script that plays YouTube live streams (or videos) in `mpv`, up to 480p. On live streams it starts at a chosen point **without downloading what came before**, which helps on old PCs, mini PCs and the Raspberry Pi.
 
-This solution is **much lighter than streaming YouTube in a web browser**, making it perfect for low-spec systems, old computers, and single-board devices like the Raspberry Pi.
+### ❓ The problem
 
-### ❓ Problems & Limitations Solved by the Script
+- `mpv`'s `--start=` does not work well on live streams.
+- With `--live-from-start`, `yt-dlp` downloads fragments from the beginning, wasting bandwidth, time and disk on long streams.
 
-- **mpv Limitation:** The standard `--start=` option in `mpv` does not work natively on live streams (`is_live`), as the player defaults to playing from the real-time live edge.
-- **Standard Tool Behavior:** In live streams, `yt-dlp` only allows downloading either from the current real-time moment or from the absolute start of the stream. During long streams (e.g., a 12-hour stream), tools using `--live-from-start` download all fragments sequentially starting from second zero. Attempting to start watching at the 10th hour forces the system to download and discard thousands of segment files, causing heavy bandwidth usage, high disk I/O bottlenecks, and long wait times on HDDs or SD cards.
+### 💡 The solution
 
-### 💡 The Solution
+The script reads the `x-head-seqnum` and `x-head-time-millis` headers, computes the fragment number (`sq`) for the requested time, downloads in parallel with `curl` and feeds `mpv` through FIFOs.
 
-This script bypasses sequential downloads by fetching HTTP headers (`x-head-seqnum` and `x-head-time-millis`) to mathematically calculate the target fragment sequence number (`sq`). It then requests stream chunks in parallel directly via `curl` starting from the target index and pipes the stream live into `mpv` using FIFOs (`named pipes`).
+If one method fails, it tries the next:
 
----
+1. **Fragments via curl** (live streams, formats 135 and 140).
+2. **Already downloaded file** in the script folder, with the video ID in its name.
+3. **mpv + yt-dlp**, with cookies and then without.
 
-### 📋 Prerequisites & Installation
+Incomplete fragments are discarded, expired URLs are renewed and downloading stops when the stream ends.
 
-Ensure you have the following dependencies installed in your environment:
+### 📋 Requirements
 
-- **Bash**
-- **yt-dlp**
-- **Deno** (Lightweight JS runtime to handle YouTube challenge scripts for `yt-dlp`)
-- **mpv**
-- **curl**
-- **awk**, **grep**, **sed**, **tr** (standard POSIX tools)
+- **Bash**, **curl**, **mpv**, **yt-dlp**
+- **Deno** (JavaScript runtime used by `yt-dlp`)
+- **Python 3** (only for `cria_cookie.py`)
+- Standard Linux tools (GNU coreutils, `find`, `awk`, `grep`, `sed`)
 
-#### 📦 Simple Deno Installation:
-Installing Deno is straightforward and takes less than a minute:
 ```bash
+sudo apt update && sudo apt install mpv curl python3 pipx   # Debian, Ubuntu, Raspberry Pi OS
+pipx install "yt-dlp[default]"
 curl -fsSL https://deno.land/install.sh | sh
 ```
 
-#### 📦 Simple yt-dlp Installation:
-```bash
-pipx install yt-dlp
-```
+Make sure `yt-dlp` and `deno` are on your `PATH`.
 
-#### 📦 Simple mpv Installation:
-- **Debian / Ubuntu / Raspberry Pi OS:**
-  ```bash
-  sudo apt update && sudo apt install mpv
-  ```
-- **Fedora:**
-  ```bash
-  sudo dnf install mpv
-  ```
-- **Arch Linux:**
-  ```bash
-  sudo pacman -S mpv
-  ```
-
-*Make sure your executable PATH environment variables are set correctly and reload or restart your shell (`bash`/`zsh`).*
-
----
-
-### 🚀 Installation & Usage
-
-1. Clone the repository:
-   ```bash
-   git clone https://github.com/pdropi/live-inicio.git
-   cd live-inicio
-   ```
-
-2. Make the script executable:
-   ```bash
-   chmod +x live-inicio.sh
-   ```
-
-3. Run the script with a live stream URL and target offset in seconds:
-
-   - **Watch live stream from the current live point (or regular video from start):**
-     ```bash
-     ./live-inicio.sh https://www.youtube.com/watch?v=EXAMPLE
-     ```
-
-   - **Start live stream from a specific offset (e.g., 2 hours / 7200 seconds):**
-     ```bash
-     ./live-inicio.sh https://www.youtube.com/watch?v=EXAMPLE 7200
-     ```
-
----
-
-### ⚙️ Performance Tuning
-
-The script contains a batch tuning variable:
+### 🚀 Installation and usage
 
 ```bash
-LOTE=2 # Downloads 2 video and 2 audio fragments in parallel per cycle
+git clone https://github.com/pdropi/live-inicio.git
+cd live-inicio
+chmod +x live-inicio.sh
+
+./live-inicio.sh "https://www.youtube.com/watch?v=EXAMPLE"        # live: near the live edge
+./live-inicio.sh "https://www.youtube.com/watch?v=EXAMPLE" 7200   # from the 2-hour mark
 ```
 
-For low-spec hardware (such as Raspberry Pi or older PCs), a value of `2` provides smooth playback without CPU spikes. On high-spec computers, you can increase this value for faster buffering.
+In methods 2 and 3 the time is passed to `mpv --start` and may not work on live streams. Script messages are in Portuguese.
+
+### 🍪 Cookies ("Sign in to confirm you're not a bot")
+
+1. In a private window, log in to YouTube and open `https://www.youtube.com/robots.txt`.
+2. Press F12, go to **Storage** (Firefox) or **Application** (Chrome) and open **Cookies**.
+3. Copy the rows, paste them into `header.txt` in the project folder and close the private window.
+4. Generate `cookies.txt` and delete `header.txt`:
+
+```bash
+python3 cria_cookie.py      # or: python3 cria_cookie.py other_file.txt
+rm header.txt
+```
+
+The converter also accepts a `Cookie:` header and `"name": "value"` lines. The script works on a copy (`.cookies_uso.txt`) because `yt-dlp` rewrites the cookie file.
+
+> ⚠️ Cookies give access to your account: **never** publish or commit them. Prefer a secondary account, since YouTube may ban accounts used with `yt-dlp`.
+
+### ⚙️ Tuning and limitations
+
+- `LOTE=2` downloads 2 video and 2 audio fragments in parallel. Faster machines can raise it.
+- `FORMATO` sets the quality for method 3.
+- In the curl method, seeking past what has been loaded may corrupt playback.
+- YouTube changes can break the script. Start by updating `yt-dlp` (`pipx upgrade yt-dlp`) and your cookies.
 
 ---
 
-### 📜 License
+## 📜 License
 
 MIT License. Free for modification and redistribution.
